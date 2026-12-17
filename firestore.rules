@@ -1,0 +1,588 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Primitives
+    // -------------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'surajzalke724@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function hasUserProfile() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    }
+
+    function isWorker() {
+      return isVerified() && hasUserProfile() && userRole() == 'worker';
+    }
+
+    function isMunicipality() {
+      return isVerified() && hasUserProfile() && userRole() == 'municipality';
+    }
+
+    function isStaff() {
+      return isAdmin() || isWorker() || isMunicipality();
+    }
+
+    function emailDocKey() {
+      return request.auth.token.email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function hasAuthorizedEmail() {
+      return isVerified() && request.auth.token.email is string &&
+        exists(/databases/$(database)/documents/authorizedEmails/$(emailDocKey()));
+    }
+
+    function authorizedEmailRole() {
+      return get(/databases/$(database)/documents/authorizedEmails/$(emailDocKey())).data.assignedRole;
+    }
+
+    // -------------------------------------------------------------------------
+    // Validation Blueprints (Anti-Update-Gap)
+    // -------------------------------------------------------------------------
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'role', 'blockOrZone',
+        'smsAlertsEnabled', 'emailAlertsEnabled', 'pushAlertsEnabled',
+        'reminderTime', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'uid', 'displayName', 'role', 'blockOrZone',
+        'smsAlertsEnabled', 'emailAlertsEnabled', 'pushAlertsEnabled',
+        'reminderTime', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+      data.role is string && data.role in ['user', 'worker', 'municipality'] &&
+      data.blockOrZone is string && data.blockOrZone.size() >= 1 && data.blockOrZone.size() <= 80 &&
+      data.smsAlertsEnabled is bool &&
+      data.emailAlertsEnabled is bool &&
+      data.pushAlertsEnabled is bool &&
+      data.reminderTime is string && data.reminderTime.size() >= 4 && data.reminderTime.size() <= 10 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateContact(data) {
+      return data.keys().hasAll(['ownerId', 'email', 'phone', 'smsPhoneVerified', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'email', 'phone', 'smsPhoneVerified', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.phone is string && data.phone.size() <= 25 &&
+        data.smsPhoneVerified is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRoleRequest(data) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'requestedRole', 'vehicleOrDepartment',
+        'status', 'reviewedBy', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'uid', 'displayName', 'requestedRole', 'vehicleOrDepartment',
+        'status', 'reviewedBy', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+      data.requestedRole is string && data.requestedRole in ['worker', 'municipality'] &&
+      data.vehicleOrDepartment is string && data.vehicleOrDepartment.size() >= 1 && data.vehicleOrDepartment.size() <= 80 &&
+      data.status is string && data.status in ['Pending', 'Approved', 'Rejected'] &&
+      data.reviewedBy is string && data.reviewedBy.size() <= 128 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidCollectionRecord(data) {
+      return data.keys().hasAll([
+        'createdBy', 'createdByName', 'visibility', 'recordedDate', 'recordedTime',
+        'locationBlock', 'wasteType', 'status', 'vehicleNumber', 'weightKg',
+        'remarks', 'photoName', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'createdBy', 'createdByName', 'visibility', 'recordedDate', 'recordedTime',
+        'locationBlock', 'wasteType', 'status', 'vehicleNumber', 'weightKg',
+        'remarks', 'photoName', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.createdBy) &&
+      data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100 &&
+      data.visibility is string && data.visibility == 'campus' &&
+      data.recordedDate is string && data.recordedDate.size() == 10 && data.recordedDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+      data.recordedTime is string && data.recordedTime.size() >= 4 && data.recordedTime.size() <= 12 &&
+      data.locationBlock is string && data.locationBlock.size() >= 2 && data.locationBlock.size() <= 80 &&
+      data.wasteType is string && data.wasteType in ['Wet', 'Dry', 'Plastic', 'E-waste', 'Mixed'] &&
+      data.status is string && data.status in ['Collected', 'Not Collected', 'Partial'] &&
+      data.vehicleNumber is string && data.vehicleNumber.size() <= 30 &&
+      data.weightKg is number && data.weightKg >= 0 && data.weightKg <= 50000 &&
+      data.remarks is string && data.remarks.size() <= 500 &&
+      data.photoName is string && data.photoName.size() <= 120 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidEventAlert(data) {
+      return data.keys().hasAll([
+        'createdBy', 'visibility', 'eventName', 'eventType', 'eventDate',
+        'expectedWasteAmount', 'wasteTypes', 'locationBlock', 'contactPerson',
+        'requestedPickupBy', 'status', 'assignedDriverName', 'municipalityNotes',
+        'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'createdBy', 'visibility', 'eventName', 'eventType', 'eventDate',
+        'expectedWasteAmount', 'wasteTypes', 'locationBlock', 'contactPerson',
+        'requestedPickupBy', 'status', 'assignedDriverName', 'municipalityNotes',
+        'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.createdBy) &&
+      data.visibility is string && data.visibility == 'campus' &&
+      data.eventName is string && data.eventName.size() >= 2 && data.eventName.size() <= 120 &&
+      data.eventType is string && data.eventType in ['Fest', 'Seminar', 'Sports Day', 'Cultural Night', 'Workshop', 'Other'] &&
+      data.eventDate is string && data.eventDate.size() >= 4 && data.eventDate.size() <= 40 &&
+      data.expectedWasteAmount is string && data.expectedWasteAmount.size() >= 1 && data.expectedWasteAmount.size() <= 60 &&
+      data.wasteTypes is list && data.wasteTypes.size() >= 1 && data.wasteTypes.size() <= 5 && data.wasteTypes[0] is string && data.wasteTypes[0].size() <= 20 &&
+      data.locationBlock is string && data.locationBlock.size() >= 2 && data.locationBlock.size() <= 80 &&
+      data.contactPerson is string && data.contactPerson.size() >= 2 && data.contactPerson.size() <= 100 &&
+      data.requestedPickupBy is string && data.requestedPickupBy.size() >= 4 && data.requestedPickupBy.size() <= 50 &&
+      data.status is string && data.status in ['Sent', 'Acknowledged', 'Dispatched', 'Completed'] &&
+      data.assignedDriverName is string && data.assignedDriverName.size() <= 100 &&
+      data.municipalityNotes is string && data.municipalityNotes.size() <= 400 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidEventAlertContact(data) {
+      return data.keys().hasAll(['createdBy', 'contactPhone', 'updatedAt']) &&
+        data.keys().hasOnly(['createdBy', 'contactPhone', 'updatedAt']) &&
+        isValidId(data.createdBy) &&
+        data.contactPhone is string && data.contactPhone.size() >= 4 && data.contactPhone.size() <= 25 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMissedPickup(data) {
+      return data.keys().hasAll([
+        'reportedBy', 'reporterName', 'visibility', 'locationBlock', 'wasteType',
+        'scheduledDate', 'urgency', 'description', 'status', 'assignedVehicle',
+        'resolutionNote', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'reportedBy', 'reporterName', 'visibility', 'locationBlock', 'wasteType',
+        'scheduledDate', 'urgency', 'description', 'status', 'assignedVehicle',
+        'resolutionNote', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.reportedBy) &&
+      data.reporterName is string && data.reporterName.size() >= 1 && data.reporterName.size() <= 100 &&
+      data.visibility is string && data.visibility == 'campus' &&
+      data.locationBlock is string && data.locationBlock.size() >= 2 && data.locationBlock.size() <= 80 &&
+      data.wasteType is string && data.wasteType in ['Wet', 'Dry', 'Plastic', 'E-waste', 'Mixed'] &&
+      data.scheduledDate is string && data.scheduledDate.size() == 10 && data.scheduledDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+      data.urgency is string && data.urgency in ['Normal', 'High', 'Critical'] &&
+      data.description is string && data.description.size() >= 2 && data.description.size() <= 500 &&
+      data.status is string && data.status in ['Reported', 'Dispatched', 'Resolved'] &&
+      data.assignedVehicle is string && data.assignedVehicle.size() <= 30 &&
+      data.resolutionNote is string && data.resolutionNote.size() <= 400 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidDriverLocation(data) {
+      return data.keys().hasAll([
+        'driverUid', 'driverName', 'visibility', 'vehicleNumber', 'routeStatus',
+        'currentStop', 'nextStop', 'posX', 'posY', 'etaMinutes', 'loadPercent', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'driverUid', 'driverName', 'visibility', 'vehicleNumber', 'routeStatus',
+        'currentStop', 'nextStop', 'posX', 'posY', 'etaMinutes', 'loadPercent', 'updatedAt'
+      ]) &&
+      isValidId(data.driverUid) &&
+      data.driverName is string && data.driverName.size() >= 1 && data.driverName.size() <= 100 &&
+      data.visibility is string && data.visibility == 'campus' &&
+      data.vehicleNumber is string && data.vehicleNumber.size() >= 2 && data.vehicleNumber.size() <= 30 &&
+      data.routeStatus is string && data.routeStatus in ['Active', 'At Stop', 'Paused', 'Completed'] &&
+      data.currentStop is string && data.currentStop.size() >= 2 && data.currentStop.size() <= 80 &&
+      data.nextStop is string && data.nextStop.size() >= 2 && data.nextStop.size() <= 80 &&
+      data.posX is number && data.posX >= 0 && data.posX <= 100 &&
+      data.posY is number && data.posY >= 0 && data.posY <= 100 &&
+      data.etaMinutes is number && data.etaMinutes >= 0 && data.etaMinutes <= 240 &&
+      data.loadPercent is number && data.loadPercent >= 0 && data.loadPercent <= 100 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+        'createdBy', 'visibility', 'targetRole', 'channel', 'category',
+        'title', 'message', 'recipientSummary', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'createdBy', 'visibility', 'targetRole', 'channel', 'category',
+        'title', 'message', 'recipientSummary', 'createdAt'
+      ]) &&
+      isValidId(data.createdBy) &&
+      data.visibility is string && data.visibility == 'campus' &&
+      data.targetRole is string && data.targetRole in ['all', 'user', 'worker', 'municipality'] &&
+      data.channel is string && data.channel in ['Push', 'Email', 'SMS', 'Push + Email + SMS'] &&
+      data.category is string && data.category in ['Reminder', 'Event Alert', 'Missed Pickup', 'Driver Arrival', 'System'] &&
+      data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+      data.message is string && data.message.size() >= 2 && data.message.size() <= 500 &&
+      data.recipientSummary is string && data.recipientSummary.size() >= 1 && data.recipientSummary.size() <= 120 &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidFeedback(data) {
+      return data.keys().hasAll([
+        'createdBy', 'authorName', 'authorRole', 'visibility', 'locationBlock',
+        'rating', 'category', 'comment', 'status', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'createdBy', 'authorName', 'authorRole', 'visibility', 'locationBlock',
+        'rating', 'category', 'comment', 'status', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.createdBy) &&
+      data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100 &&
+      data.authorRole is string && data.authorRole in ['user', 'worker', 'municipality'] &&
+      data.visibility is string && data.visibility == 'campus' &&
+      data.locationBlock is string && data.locationBlock.size() >= 2 && data.locationBlock.size() <= 80 &&
+      data.rating is number && data.rating >= 1 && data.rating <= 5 &&
+      data.category is string && data.category in ['Collection Quality', 'Timeliness', 'Bin Maintenance', 'Driver Support', 'Extra Pickup'] &&
+      data.comment is string && data.comment.size() >= 2 && data.comment.size() <= 500 &&
+      data.status is string && data.status in ['New', 'Reviewed'] &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidCampusSettings(data) {
+      return data.keys().hasAll([
+        'collegeName', 'municipalityName', 'municipalContactName',
+        'municipalEmail', 'municipalPhone', 'dailyReminderTime', 'updatedBy', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'collegeName', 'municipalityName', 'municipalContactName',
+        'municipalEmail', 'municipalPhone', 'dailyReminderTime', 'updatedBy', 'updatedAt'
+      ]) &&
+      data.collegeName is string && data.collegeName.size() >= 2 && data.collegeName.size() <= 120 &&
+      data.municipalityName is string && data.municipalityName.size() >= 2 && data.municipalityName.size() <= 120 &&
+      data.municipalContactName is string && data.municipalContactName.size() >= 2 && data.municipalContactName.size() <= 100 &&
+      data.municipalEmail is string && data.municipalEmail.size() >= 3 && data.municipalEmail.size() <= 120 &&
+      data.municipalPhone is string && data.municipalPhone.size() >= 4 && data.municipalPhone.size() <= 30 &&
+      data.dailyReminderTime is string && data.dailyReminderTime.size() >= 4 && data.dailyReminderTime.size() <= 20 &&
+      isValidId(data.updatedBy) &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidAuthorizedEmail(data) {
+      return data.keys().hasAll(['email', 'assignedRole', 'label', 'addedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['email', 'assignedRole', 'label', 'addedBy', 'createdAt', 'updatedAt']) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.assignedRole is string && data.assignedRole in ['user', 'worker', 'municipality'] &&
+        data.label is string && data.label.size() <= 100 &&
+        isValidId(data.addedBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCampusMessage(data) {
+      return data.keys().hasAll([
+        'senderUid', 'senderName', 'senderRole', 'visibility',
+        'channel', 'locationBlock', 'body', 'priority', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'senderUid', 'senderName', 'senderRole', 'visibility',
+        'channel', 'locationBlock', 'body', 'priority', 'createdAt'
+      ]) &&
+      isValidId(data.senderUid) &&
+      data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100 &&
+      data.senderRole is string && data.senderRole in ['user', 'worker', 'municipality'] &&
+      data.visibility is string && data.visibility == 'campus' &&
+      data.channel is string && data.channel in ['general', 'dispatch', 'events', 'missed'] &&
+      data.locationBlock is string && data.locationBlock.size() <= 80 &&
+      data.body is string && data.body.size() >= 1 && data.body.size() <= 1000 &&
+      data.priority is string && data.priority in ['normal', 'urgent'] &&
+      data.createdAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /authorizedEmails/{emailKey} {
+      allow get: if isValidId(emailKey) && isVerified() && (
+        isAdmin() || emailKey == emailDocKey()
+      );
+      allow list: if isAdmin();
+      allow create: if isValidId(emailKey) && isAdmin() &&
+        isValidAuthorizedEmail(incoming()) &&
+        incoming().addedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(emailKey) && isAdmin() &&
+        isValidAuthorizedEmail(incoming()) &&
+        incoming().addedBy == existing().addedBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['assignedRole', 'label', 'updatedAt']);
+      allow delete: if isValidId(emailKey) && isAdmin();
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin() || isMunicipality());
+      allow list: if isAdmin() || isMunicipality() || (isVerified() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(userId) && isVerified() &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (hasAuthorizedEmail() && incoming().role == authorizedEmailRole()) ||
+          (!hasAuthorizedEmail() && incoming().role in ['user', 'worker', 'municipality'])
+        );
+      allow update: if isValidId(userId) && isVerified() &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isOwner(userId) && incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'blockOrZone', 'smsAlertsEnabled', 'emailAlertsEnabled', 'pushAlertsEnabled', 'reminderTime', 'updatedAt'
+            ])) ||
+          (isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'role', 'displayName', 'blockOrZone', 'smsAlertsEnabled', 'emailAlertsEnabled', 'pushAlertsEnabled', 'reminderTime', 'updatedAt'
+            ]))
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+
+      // PII Isolation Subcollection
+      match /private/{docId} {
+        allow get: if isValidId(userId) && docId == 'contact' && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin()) && resource.data.ownerId == userId;
+        allow create: if isValidId(userId) && docId == 'contact' && isOwner(userId) &&
+          existsAfter(/databases/$(database)/documents/users/$(userId)) &&
+          isValidPrivateContact(incoming()) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && docId == 'contact' && (isOwner(userId) || isAdmin()) &&
+          isValidPrivateContact(incoming()) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'smsPhoneVerified', 'updatedAt']);
+        allow delete: if isValidId(userId) && isAdmin();
+      }
+    }
+
+    match /roleRequests/{requestId} {
+      allow get: if isValidId(requestId) && (isOwner(requestId) || isAdmin());
+      allow list: if isAdmin() || (isVerified() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(requestId) && isOwner(requestId) &&
+        isValidRoleRequest(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().status == 'Pending' &&
+        incoming().reviewedBy == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId) && isVerified() &&
+        isValidRoleRequest(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'updatedAt']);
+      allow delete: if isValidId(requestId) && (isOwner(requestId) || isAdmin());
+    }
+
+    match /collectionRecords/{recordId} {
+      allow get: if isValidId(recordId) && isVerified() && (isStaff() || existing().createdBy == request.auth.uid || existing().visibility == 'campus');
+      allow list: if isVerified() && (isStaff() || resource.data.createdBy == request.auth.uid || resource.data.visibility == 'campus');
+      allow create: if isValidId(recordId) && isVerified() &&
+        isValidCollectionRecord(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(recordId) && isVerified() &&
+        isValidCollectionRecord(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          ((existing().createdBy == request.auth.uid || isStaff()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'vehicleNumber', 'weightKg', 'remarks', 'updatedAt']))
+        );
+      allow delete: if isValidId(recordId) && isAdmin();
+    }
+
+    match /eventAlerts/{alertId} {
+      allow get: if isValidId(alertId) && isVerified() && (isStaff() || existing().createdBy == request.auth.uid || existing().visibility == 'campus');
+      allow list: if isVerified() && (isStaff() || resource.data.createdBy == request.auth.uid || resource.data.visibility == 'campus');
+      allow create: if isValidId(alertId) && isVerified() &&
+        isValidEventAlert(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().status == 'Sent' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(alertId) && isVerified() &&
+        isValidEventAlert(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (existing().status != 'Completed' && (
+            ((isMunicipality() || isWorker()) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'assignedDriverName', 'municipalityNotes', 'updatedAt'])) ||
+            (existing().createdBy == request.auth.uid && existing().status == 'Sent' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['expectedWasteAmount', 'requestedPickupBy', 'locationBlock', 'updatedAt']))
+          ))
+        );
+      allow delete: if isValidId(alertId) && isAdmin();
+
+      // Event organizer phone isolated to creator & staff
+      match /private/{docId} {
+        allow get: if isValidId(alertId) && docId == 'contact' && isVerified() && (
+          isStaff() ||
+          existing().createdBy == request.auth.uid
+        );
+        allow list: if isValidId(alertId) && isVerified() && (isStaff() || resource.data.createdBy == request.auth.uid);
+        allow create: if isValidId(alertId) && docId == 'contact' && isVerified() &&
+          existsAfter(/databases/$(database)/documents/eventAlerts/$(alertId)) &&
+          isValidEventAlertContact(incoming()) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(alertId) && docId == 'contact' && isVerified() &&
+          isValidEventAlertContact(incoming()) &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().updatedAt == request.time &&
+          (isAdmin() || existing().createdBy == request.auth.uid) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['contactPhone', 'updatedAt']);
+        allow delete: if isValidId(alertId) && isAdmin();
+      }
+    }
+
+    match /missedPickups/{reportId} {
+      allow get: if isValidId(reportId) && isVerified() && (isStaff() || existing().reportedBy == request.auth.uid || existing().visibility == 'campus');
+      allow list: if isVerified() && (isStaff() || resource.data.reportedBy == request.auth.uid || resource.data.visibility == 'campus');
+      allow create: if isValidId(reportId) && isVerified() &&
+        isValidMissedPickup(incoming()) &&
+        incoming().reportedBy == request.auth.uid &&
+        incoming().status == 'Reported' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(reportId) && isVerified() &&
+        isValidMissedPickup(incoming()) &&
+        incoming().reportedBy == existing().reportedBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (existing().status != 'Resolved' && (isMunicipality() || isWorker()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'assignedVehicle', 'resolutionNote', 'updatedAt']))
+        );
+      allow delete: if isValidId(reportId) && isAdmin();
+    }
+
+    match /driverLocations/{driverId} {
+      allow get: if isValidId(driverId) && isVerified() && (isStaff() || existing().visibility == 'campus');
+      allow list: if isVerified() && (isStaff() || resource.data.visibility == 'campus');
+      allow create: if isValidId(driverId) && isVerified() &&
+        isValidDriverLocation(incoming()) &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || isMunicipality() || (isWorker() && incoming().driverUid == request.auth.uid));
+      allow update: if isValidId(driverId) && isVerified() &&
+        isValidDriverLocation(incoming()) &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          isMunicipality() ||
+          (isWorker() && existing().driverUid == request.auth.uid && incoming().driverUid == existing().driverUid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'routeStatus', 'currentStop', 'nextStop', 'posX', 'posY', 'etaMinutes', 'loadPercent', 'updatedAt'
+            ]))
+        );
+      allow delete: if isValidId(driverId) && isAdmin();
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isVerified() && (isStaff() || existing().createdBy == request.auth.uid || existing().visibility == 'campus');
+      allow list: if isVerified() && (isStaff() || resource.data.createdBy == request.auth.uid || resource.data.visibility == 'campus');
+      allow create: if isValidId(notificationId) && isVerified() &&
+        isValidNotification(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(notificationId) && isAdmin();
+    }
+
+    match /feedback/{feedbackId} {
+      allow get: if isValidId(feedbackId) && isVerified() && (isStaff() || existing().createdBy == request.auth.uid || existing().visibility == 'campus');
+      allow list: if isVerified() && (isStaff() || resource.data.createdBy == request.auth.uid || resource.data.visibility == 'campus');
+      allow create: if isValidId(feedbackId) && isVerified() &&
+        isValidFeedback(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().status == 'New' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(feedbackId) && isVerified() &&
+        isValidFeedback(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || isMunicipality()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isValidId(feedbackId) && isAdmin();
+    }
+
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'campus' && isVerified();
+      allow list: if false;
+      allow create, update: if isValidId(settingId) && settingId == 'campus' && isVerified() &&
+        isValidCampusSettings(incoming()) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || isMunicipality());
+      allow delete: if false;
+    }
+
+    match /messages/{messageId} {
+      allow get: if isValidId(messageId) && isVerified() && (isStaff() || existing().senderUid == request.auth.uid || existing().visibility == 'campus');
+      allow list: if isVerified() && (isStaff() || resource.data.senderUid == request.auth.uid || resource.data.visibility == 'campus');
+      allow create: if isValidId(messageId) && isVerified() &&
+        isValidCampusMessage(incoming()) &&
+        incoming().senderUid == request.auth.uid &&
+        (isAdmin() || !hasUserProfile() || incoming().senderRole == userRole()) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(messageId) && (isAdmin() || (isVerified() && existing().senderUid == request.auth.uid));
+    }
+  }
+}

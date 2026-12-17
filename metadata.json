@@ -1,0 +1,8 @@
+{
+  "name": "GreenRoute",
+  "description": "Campus and municipal waste collection management portal with role-based dashboards, daily collection logs, event waste alerts, missed pickup reporting, live driver tracking, and push/email/SMS reminders.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
